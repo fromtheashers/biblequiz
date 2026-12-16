@@ -52,7 +52,7 @@ const engine = createEngine({
 | Member | Returns | Notes |
 | --- | --- | --- |
 | `playerCommand(connId, msg)` | `{ ok: true, ... }` or `{ ok: false, code, error }` | `msg` is the parsed JSON from a phone. Types: `join`, `rename`, `answer`, `leave`. |
-| `hostCommand(msg)` | `{ ok: true, ... }` or `{ ok: false, code, error }` | `msg` is the parsed JSON from the authenticated host. Types: `start`, `next`, `endEarly`, `addTime`, `skip`, `kick`, `reset`. |
+| `hostCommand(msg)` | `{ ok: true, ... }` or `{ ok: false, code, error }` | `msg` is the parsed JSON from the authenticated host. Types: `start`, `next`, `endEarly`, `addTime`, `skip`, `kick`, `reset`, `playAgain`. |
 | `disconnect(connId)` | nothing | Call when a phone socket closes. The player is kept but marked offline. Unknown ids are ignored. |
 | `hostView()` | object | See [Views](#6-views). |
 | `playerView(connId)` | object or `null` | `null` when this connection is not (or no longer) bound to a player: send nothing, or wait for a `join`. |
@@ -152,7 +152,8 @@ with `bad_message`.
 | `addTime` | none | `question` | Deadline and total time grow by `extraSeconds` (15 s). Any number of times. Reply also has `deadline`. |
 | `skip` | none | `question` | Discard all answers of this round and replace the question with the next unused deck entry of the **same type**, with a fresh timer and a new `qid`. Same round number. `no_spare` when none is left. |
 | `kick` | `playerId: string` | Any phase | Remove the player. Their socket gets a `kicked` notice and their token stops working. Reply also has `kickedConnId` (or `null` if offline). |
-| `reset` | none | Any phase | Back to `lobby`. Scores, streaks, history cleared, players kept, question pointers reset. |
+| `reset` | none | Any phase | Back to `lobby`. Scores, streaks, history cleared, players kept, a new deck is drawn. |
+| `playAgain` | none | `podium` | Same as `reset`, then straight to `intro` with the same players (no lobby stop). Needs at least one player (`no_players`). Elsewhere `wrong_phase`. |
 
 ### 4.3 Server to client
 
@@ -186,6 +187,7 @@ reveal --next--> leaderboard --next--> question(n+1)
                              --next--> section --next--> question(first choose round)   (after the last yes/no round)
                              --next--> podium                                            (after the last round)
 any --reset--> lobby
+podium --playAgain--> intro
 ```
 
 - `question` ends when the timer expires (`tick()` or any command after the deadline), when

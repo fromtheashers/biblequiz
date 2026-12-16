@@ -1028,3 +1028,60 @@ test('draw: an old saved state (spare counter, no deck/used) loads and plays fro
   okHost(restored, 'reset');
   assert.equal(restored.toJSON().game.deck.yesno.length, YESNO.length);
 });
+
+/* ---------------------------------------------------------- play again */
+
+// play one full game (every answer from A correct) and return the quotes shown, in order
+function playToPodium(engine) {
+  const shown = [];
+  for (;;) {
+    const q = engine.hostView().question;
+    shown.push(q.quote ?? q.options.map((o) => o.quote).sort().join('|'));
+    answer(engine, 'A', correctShown(engine));
+    okHost(engine, 'endEarly');
+    okHost(engine, 'next'); // leaderboard
+    okHost(engine, 'next'); // section, question or podium
+    if (phase(engine) === 'section') okHost(engine, 'next');
+    if (phase(engine) === 'podium') return shown;
+  }
+}
+
+test('playAgain: from the podium, same players, zero scores, straight to the intro with 15 new questions', () => {
+  const real = JSON.parse(readFileSync(new URL('../questions.json', import.meta.url), 'utf8'));
+  const { engine } = setup({ questions: real, seed: 5 });
+  const a = join(engine, 'A', 'Alice');
+  join(engine, 'B', 'Bob');
+  assert.equal(host(engine, 'playAgain').code, 'wrong_phase'); // only from the podium
+  startGame(engine);
+  const g1 = playToPodium(engine);
+  assert.equal(g1.length, 15);
+  assert.ok(engine.hostView().players.find((p) => p.name === 'Alice').score > 0);
+
+  okHost(engine, 'playAgain');
+  assert.equal(phase(engine), 'intro');
+  const players = engine.hostView().players;
+  assert.deepEqual(players.map((p) => p.name).sort(), ['Alice', 'Bob']);
+  assert.ok(players.every((p) => p.score === 0));
+  // the same phone token still works
+  assert.equal(engine.playerCommand('A2', { type: 'join', token: a.token }).ok, true);
+  engine.disconnect('A2');
+  assert.equal(engine.playerCommand('A', { type: 'join', token: a.token }).ok, true);
+
+  okHost(engine, 'next');
+  const g2 = playToPodium(engine);
+  assert.equal(g2.length, 15);
+  // the bank holds 28 + 42 items, so the second game repeats nothing from the first
+  assert.equal(new Set([...g1, ...g2]).size, 30);
+});
+
+test('a new room draws a different set of 15 each time', () => {
+  const real = JSON.parse(readFileSync(new URL('../questions.json', import.meta.url), 'utf8'));
+  const firsts = new Set();
+  for (const seed of [1, 2, 3, 4, 5]) {
+    const { engine } = setup({ questions: real, seed });
+    join(engine, 'A', 'A');
+    startGame(engine);
+    firsts.add(JSON.stringify(deckOf(engine).yesno.slice(0, 6)) + JSON.stringify(deckOf(engine).choose.slice(0, 9)));
+  }
+  assert.equal(firsts.size, 5);
+});

@@ -543,6 +543,17 @@ export function createEngine({ questions, config = {}, now, random, state } = {}
     return { ok: true };
   }
 
+  // After the podium: same players, scores back to zero, a freshly drawn deck, and
+  // straight into the intro (no lobby stop). Used by the host's "Play again" button.
+  function hostPlayAgain() {
+    if (S.game.phase !== 'podium') return fail('wrong_phase');
+    if (S.players.length === 0) return fail('no_players');
+    hostReset();
+    S.game.phase = 'intro';
+    bump();
+    return { ok: true };
+  }
+
   /* ------------------------------------------------------ player input */
 
   function playerJoin(connId, msg) {
@@ -868,6 +879,8 @@ export function createEngine({ questions, config = {}, now, random, state } = {}
         return hostKick(msg.playerId);
       case 'reset':
         return hostReset();
+      case 'playAgain':
+        return hostPlayAgain();
       default:
         return fail('unknown_type');
     }

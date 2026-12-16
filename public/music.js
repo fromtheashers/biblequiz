@@ -85,15 +85,50 @@
     if (cur) cur.gain.gain.setTargetAtTime(trackLevel(cur.t), ctx.currentTime, 0.4);
   };
 
+  // How far ahead (seconds) notes are scheduled, and how often the scheduler wakes up.
+  // In-app browsers (Google Lens, Instagram, Facebook...) and phones in general can stall the
+  // page's timers for a few hundred ms; a generous lookahead keeps the music from stuttering.
+  const LOOKAHEAD = 0.6;
+  const PUMP_MS = 50;
+
+  let unlocked = false; // the page has had a tap/click, so the browser lets us make sound
+
+  function makeContext() {
+    const AC = window.AudioContext || window.webkitAudioContext;
+    // 'playback' asks for bigger audio buffers: a touch more latency (fine for music),
+    // far fewer crackles and dropouts on phones and webviews
+    try { return new AC({ latencyHint: 'playback' }); } catch (e) { /* old engine */ }
+    return new AC();
+  }
+
+  // resume the context if the browser paused it (no tap yet, app was in the background,
+  // phone call, other app took the audio...). Safe to call as often as you like.
+  function wake() {
+    if (!ctx || document.visibilityState === 'hidden') return;
+    if (ctx.state !== 'running') {
+      try {
+        const p = ctx.resume();
+        if (p && p.catch) p.catch(() => { /* needs a tap first; we try again on the next one */ });
+      } catch (e) { /* ignore */ }
+    }
+  }
+
   function ensure() {
     try {
       if (!ctx) {
-        ctx = new (window.AudioContext || window.webkitAudioContext)();
+        ctx = makeContext();
         master = ctx.createGain();
         master.gain.value = masterLevel();
         master.connect(ctx.destination);
+        ctx.onstatechange = () => {
+          // after a pause, carry on from "now" instead of rushing through missed notes
+          if (ctx.state === 'running') {
+            nextT = ctx.currentTime + 0.05;
+            pump();
+          }
+        };
       }
-      if (ctx.state === 'suspended') ctx.resume();
+      wake();
     } catch (e) {
       ctx = null;
     }
@@ -110,7 +145,7 @@
   }
 
   /* ---- voices (all take the time to start and the node to connect to) ---- */
-  function note(freq, t, dur, type, level, dest, cutoff) {
+  function note(freq, t, dur, type, level, dest) {
     const o = ctx.createOscillator();
     const g = ctx.createGain();
     o.type = type;
@@ -118,15 +153,7 @@
     g.gain.setValueAtTime(0.0001, t);
     g.gain.exponentialRampToValueAtTime(level, t + 0.01);
     g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
-    let out = o;
-    if (cutoff) {
-      const f = ctx.createBiquadFilter();
-      f.type = 'lowpass';
-      f.frequency.value = cutoff;
-      o.connect(f);
-      out = f;
-    }
-    out.connect(g);
+    o.connect(g);
     g.connect(dest);
     o.start(t);
     o.stop(t + dur + 0.05);
@@ -170,19 +197,19 @@
     const tones = pair[1];
     const sec = stepSeconds(tr);
     const b = tr.bass[s];
-    if (b !== X) note(hz(root + b), t, sec * 1.8, tr.bassWave, 0.2, c.gain, 700);
+    if (b !== X) note(hz(root + b), t, sec * 1.8, tr.bassWave, 0.2, c.bass);
     const a = tr.arp[s];
-    if (a !== X) note(hz(root + 24 + tones[a]), t, sec * tr.arpLen, tr.arpWave, tr.arpVol, c.gain, 3500);
+    if (a !== X) note(hz(root + 24 + tones[a]), t, sec * tr.arpLen, tr.arpWave, tr.arpVol, c.arp);
     if (tr.kick.includes(s)) kick(t, c.gain);
     if (tr.snare.includes(s)) hit(t, c.gain, 'bandpass', 1900, 0.09, 0.13);
     if (tr.hat.includes(s)) hit(t, c.gain, 'highpass', 7500, 0.035, 0.04);
   }
 
   function pump() {
-    if (!ctx || !cur) return;
+    if (!ctx || !cur || ctx.state !== 'running') return;
     // if the page was frozen for a while, don't play a burst of old notes
     if (nextT < ctx.currentTime - 0.1) nextT = ctx.currentTime + 0.05;
-    while (nextT < ctx.currentTime + 0.3) {
+    while (nextT < ctx.currentTime + LOOKAHEAD) {
       playStep(cur, step, nextT);
       nextT += stepSeconds(cur.t);
       step = (step + 1) % (STEPS_PER_BAR * BARS);
@@ -211,11 +238,20 @@
       g.gain.value = 0;
       g.connect(master);
       g.gain.setTargetAtTime(trackLevel(TRACKS[want]), ctx.currentTime, 0.1);
-      cur = { name: want, t: TRACKS[want], gain: g };
+      // one low-pass per voice group for the whole track (not one per note): far less work
+      // for the audio thread, which is what keeps slower phones from crackling
+      const lp = (hzCut) => {
+        const f = ctx.createBiquadFilter();
+        f.type = 'lowpass';
+        f.frequency.value = hzCut;
+        f.connect(g);
+        return f;
+      };
+      cur = { name: want, t: TRACKS[want], gain: g, bass: lp(700), arp: lp(3500) };
       step = 0;
       nextT = ctx.currentTime + 0.08;
     }
-    if (!timerId) timerId = setInterval(pump, 60);
+    if (!timerId) timerId = setInterval(pump, PUMP_MS);
     pump();
   }
 
@@ -257,7 +293,31 @@
     setUrgent(v) { urgent = !!v; },
     // browsers only allow sound after a click, so call this from a click handler
     unlock() {
+      unlocked = true;
       if (ensure()) apply();
     },
+    // the shared audio context (one per page: phones and webviews cope badly with several),
+    // or null before the first tap
+    context() {
+      return unlocked ? ensure() : null;
+    },
   };
+
+  // Phones pause audio when the app goes to the background or the screen locks, and some
+  // in-app browsers (Google Lens, social apps) never resume it on their own. Pause cleanly
+  // while hidden, and wake up again when the page comes back or on the next tap.
+  document.addEventListener('visibilitychange', () => {
+    if (!ctx) return;
+    if (document.visibilityState === 'hidden') {
+      try { ctx.suspend(); } catch (e) { /* ignore */ }
+    } else {
+      wake();
+    }
+  });
+  window.addEventListener('pageshow', () => wake());
+  ['pointerdown', 'touchend', 'keydown'].forEach((type) => {
+    document.addEventListener(type, () => {
+      if (unlocked && ctx && ctx.state !== 'running') wake();
+    }, { passive: true, capture: true });
+  });
 })();

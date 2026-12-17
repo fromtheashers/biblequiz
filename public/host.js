@@ -710,9 +710,12 @@
           break;
         case 'podium':
           if (!pod.done) box.append(B('Skip ahead ⏩', 'teal', podiumAdvance, false, 'space', 'Space'));
-          box.append(B('New game', 'ghost', () => {
-            if (confirm('Start a new game? Everyone returns to the lobby with zero points.')) act('reset');
-          }));
+          box.append(
+            B('Play again ↻', pod.done ? '' : 'ghost', () => act('playAgain')),
+            B('Back to lobby', 'ghost', () => {
+              if (confirm('Back to the lobby? Scores go back to zero and new players can join.')) act('reset');
+            })
+          );
           break;
         default:
           box.append(resetBtn);

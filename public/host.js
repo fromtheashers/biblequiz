@@ -90,8 +90,12 @@
     function ensure() {
       if (muted || !unlocked) return null;
       try {
-        if (!ctx) ctx = new (window.AudioContext || window.webkitAudioContext)();
-        if (ctx.state === 'suspended') ctx.resume();
+        // share the music's audio context: one per page is far kinder to phones and webviews
+        if (!ctx) ctx = (music.context && music.context()) || new (window.AudioContext || window.webkitAudioContext)();
+        if (ctx.state !== 'running') {
+          const p = ctx.resume();
+          if (p && p.catch) p.catch(() => { /* needs a tap first */ });
+        }
       } catch (e) {
         ctx = null;
       }
@@ -811,12 +815,18 @@
     btn.click();
   });
 
-  // browsers only allow sound after a click on the page
-  document.addEventListener('click', () => {
+  // browsers only allow sound after a tap on the page. Unlock the music first so the sound
+  // effects can share its audio context. Some in-app browsers (Google Lens and others) only
+  // count a touch, not the click after it, so listen for both.
+  let audioUnlocked = false;
+  const unlockAudio = () => {
+    if (audioUnlocked) return;
+    audioUnlocked = true;
     document.body.classList.add('audio-on');
-    sfx.unlock();
     music.unlock();
-  }, { once: true });
+    sfx.unlock();
+  };
+  ['click', 'touchend', 'keydown'].forEach((type) => document.addEventListener(type, unlockAudio, { passive: true }));
 
   // keep the screen awake while hosting (best effort)
   async function keepAwake() {
